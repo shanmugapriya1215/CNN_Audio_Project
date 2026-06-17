@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<meta name="theme-color" content="#0f1117"/>
+<link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}"/>
+<title>MonitorAI Dashboard</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.6.1/socket.io.min.js"></script>
+</head>
+<body class="dark-mode">
+
+<aside class="sidebar">
+  <div class="sidebar-logo"><span class="logo-icon">⬡</span><span class="logo-text">Server Room Health MonitorAI</span></div>
+  <nav class="sidebar-nav">
+    <a href="#" class="nav-item active" data-tab="dashboard" onclick="showTab(this,'dashboard')">📊 Dashboard</a>
+    <a href="#" class="nav-item" data-tab="audio"     onclick="showTab(this,'audio')">🎙 Audio Analysis</a>
+    <a href="#" class="nav-item" data-tab="server"    onclick="showTab(this,'server')">🖥 Server Telemetry</a>
+    <a href="#" class="nav-item" data-tab="compare"   onclick="showTab(this,'compare')">⚖ Compare Logs</a>
+    <a href="#" class="nav-item" data-tab="history"   onclick="showTab(this,'history')">📋 History</a>
+    {% if role=='admin' %}<a href="#" class="nav-item" data-tab="admin" onclick="showTab(this,'admin')">⚙ Admin</a>{% endif %}
+  </nav>
+  <div class="sidebar-bottom">
+    <button class="theme-btn" onclick="toggleTheme()">🌙</button>
+    <button class="install-btn hidden" id="install-btn" onclick="installPWA()">📲 Install App</button>
+    <div class="sidebar-user">
+      <div class="user-avatar">{{ user[0]|upper }}</div>
+      <div class="user-info">
+        <span class="user-name">{{ user }}</span>
+        <span class="user-role role-badge-{{ role }}">{{ role }}</span>
+      </div>
+      <a href="/logout" class="logout-btn">⏻</a>
+    </div>
+  </div>
+</aside>
+
+<main class="main-content">
+  <header class="page-header">
+    <div>
+      <h1 class="page-title">MonitorAI</h1>
+      <p class="page-subtitle">Enterprise Hybrid Monitoring — CNN + LSTM</p>
+    </div>
+    <div style="display:flex;gap:12px;align-items:center">
+      <div class="health-badge" id="global-health">Health: —</div>
+      <div class="status-badge badge-success" id="global-status">● OPERATIONAL</div>
+    </div>
+  </header>
+
+  <!-- DASHBOARD TAB -->
+  <div id="tab-dashboard" class="tab-content active">
+    <div class="stats-row">
+      <div class="stat-card">
+        <div class="stat-label">System Health Score</div>
+        <div class="gauge-wrap">
+          <canvas id="health-gauge" width="160" height="100"></canvas>
+          <div class="gauge-center"><span id="health-val">—</span><small>/100</small></div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Trend Forecast (next 5)</div>
+        <canvas id="forecast-chart" height="100"></canvas>
+        <div class="forecast-info" id="forecast-info">Collecting data...</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">SHAP — Anomaly Drivers</div>
+        <div id="shap-bars">Waiting for data...</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Confidence Gauge</div>
+        <canvas id="conf-gauge" width="120" height="70" style="display:block;margin:0 auto"></canvas>
+        <div id="conf-val" class="conf-val-text">—</div>
+        <div class="stat-label" style="margin-top:8px">Fault Detected</div>
+        <div class="fault-display" id="fault-display">—</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header">
+        <div class="card-icon live-icon">📡</div>
+        <div><h2 class="card-title">Live Hardware Feed</h2>
+             <p class="card-desc">WebSocket push — every 3 seconds</p></div>
+        <div style="margin-left:auto;display:flex;gap:10px;align-items:center">
+          <span class="pulse-dot" id="ws-dot"></span>
+          <span id="ws-status" style="font-size:12px;color:var(--muted)">Connecting...</span>
+        </div>
+      </div>
+      <div class="metrics-grid">
+        <div class="metric-card"><div class="metric-label">CPU Usage</div><div class="metric-value" id="m-cpu">—</div><div class="metric-unit">%</div><div class="metric-bar"><div class="metric-fill" id="b-cpu"></div></div></div>
+        <div class="metric-card"><div class="metric-label">CPU Temp</div><div class="metric-value" id="m-temp">—</div><div class="metric-unit">°C</div><div class="metric-bar"><div class="metric-fill" id="b-temp"></div></div></div>
+        <div class="metric-card"><div class="metric-label">Clock Speed</div><div class="metric-value" id="m-clock">—</div><div class="metric-unit">GHz</div><div class="metric-bar"><div class="metric-fill" id="b-clock"></div></div></div>
+        <div class="metric-card"><div class="metric-label">Cache Miss</div><div class="metric-value" id="m-cache">—</div><div class="metric-unit">%</div><div class="metric-bar"><div class="metric-fill" id="b-cache"></div></div></div>
+        <div class="metric-card"><div class="metric-label">Power</div><div class="metric-value" id="m-power">—</div><div class="metric-unit">W</div><div class="metric-bar"><div class="metric-fill" id="b-power"></div></div></div>
+      </div>
+      <div class="chart-grid">
+        <div><p class="chart-label">CPU %</p><canvas id="chart-cpu" height="80"></canvas></div>
+        <div><p class="chart-label">Temp °C</p><canvas id="chart-temp" height="80"></canvas></div>
+        <div><p class="chart-label">Power W</p><canvas id="chart-power" height="80"></canvas></div>
+      </div>
+      <div class="hidden" id="live-result" style="margin-top:12px"></div>
+    </div>
+  </div>
+
+  <!-- AUDIO TAB -->
+  <div id="tab-audio" class="tab-content">
+    <div class="card">
+      <div class="card-header">
+        <div class="card-icon audio-icon">🎙</div>
+        <div><h2 class="card-title">Audio Diagnostics (CNN)</h2><p class="card-desc">Multi-class fault detection</p></div>
+      </div>
+      <div class="drop-zone" ondragover="ev(event)" ondrop="drop(event,'audio')">
+        <div class="drop-icon">🔊</div><p class="drop-text">Drag & drop .wav file</p>
+        <label class="file-btn" for="audio-input">Browse File</label>
+        <input type="file" id="audio-input" accept=".wav" hidden onchange="pick(this,'audio')"/>
+        <p class="file-name" id="audio-fn">No file selected</p>
+      </div>
+      <button class="analyze-btn" id="audio-btn" onclick="analyzeAudio()" disabled>Analyze Audio</button>
+      <div class="hidden result-box" id="audio-result"></div>
+    </div>
+  </div>
+
+  <!-- SERVER TAB -->
+  <div id="tab-server" class="tab-content">
+    <div class="card">
+      <div class="card-header">
+        <div class="card-icon server-icon">🖥</div>
+        <div><h2 class="card-title">Server Telemetry (LSTM)</h2><p class="card-desc">With SHAP explainability</p></div>
+      </div>
+      <div class="drop-zone" ondragover="ev(event)" ondrop="drop(event,'server')">
+        <div class="drop-icon">📋</div><p class="drop-text">Drag & drop .csv file</p>
+        <label class="file-btn" for="server-input">Browse File</label>
+        <input type="file" id="server-input" accept=".csv" hidden onchange="pick(this,'server')"/>
+        <p class="file-name" id="server-fn">No file selected</p>
+      </div>
+      <button class="analyze-btn" id="server-btn" onclick="analyzeServer()" disabled>Analyze Telemetry</button>
+      <div class="hidden result-box" id="server-result"></div>
+    </div>
+  </div>
+
+  <!-- COMPARE TAB -->
+  <div id="tab-compare" class="tab-content">
+    <div class="card">
+      <div class="card-header">
+        <div class="card-icon" style="background:rgba(167,139,250,.15)">⚖</div>
+        <div><h2 class="card-title">Side-by-Side Log Comparison</h2></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
+        <div><p class="chart-label" style="margin-bottom:8px">File 1</p>
+          <div class="drop-zone" ondragover="ev(event)" ondrop="drop(event,'cmp1')">
+            <div class="drop-icon">📄</div>
+            <label class="file-btn" for="cmp1-input">Browse CSV</label>
+            <input type="file" id="cmp1-input" accept=".csv" hidden onchange="pick(this,'cmp1')"/>
+            <p class="file-name" id="cmp1-fn">No file selected</p>
+          </div>
+        </div>
+        <div><p class="chart-label" style="margin-bottom:8px">File 2</p>
+          <div class="drop-zone" ondragover="ev(event)" ondrop="drop(event,'cmp2')">
+            <div class="drop-icon">📄</div>
+            <label class="file-btn" for="cmp2-input">Browse CSV</label>
+            <input type="file" id="cmp2-input" accept=".csv" hidden onchange="pick(this,'cmp2')"/>
+            <p class="file-name" id="cmp2-fn">No file selected</p>
+          </div>
+        </div>
+      </div>
+      <button class="analyze-btn" id="cmp-btn" onclick="compareLogs()" disabled>Compare Files</button>
+      <div class="hidden" id="compare-result"></div>
+    </div>
+  </div>
+
+  <!-- HISTORY TAB -->
+  <div id="tab-history" class="tab-content">
+    <div class="card">
+      <div class="card-header">
+        <div class="card-icon" style="background:rgba(34,197,94,.15)">📋</div>
+        <div><h2 class="card-title">Prediction History</h2></div>
+        <div style="margin-left:auto;display:flex;gap:10px">
+          <a href="/api/export/csv" class="export-btn">⬇ CSV</a>
+          <a href="/api/export/pdf" class="export-btn">⬇ PDF</a>
+          <button class="file-btn" onclick="loadHistory()">🔄 Refresh</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Time</th><th>User</th><th>Type</th><th>File</th><th>Prediction</th><th>Conf</th><th>Risk</th><th>Fault</th><th>Health</th></tr></thead>
+          <tbody id="history-body"><tr><td colspan="9" class="empty-row">Click Refresh to load</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADMIN TAB -->
+  {% if role=='admin' %}
+  <div id="tab-admin" class="tab-content">
+    <div class="card">
+      <div class="card-header">
+        <div class="card-icon" style="background:rgba(239,68,68,.15)">⚙</div>
+        <div><h2 class="card-title">Admin Panel</h2></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+        <div><p class="chart-label" style="margin-bottom:10px">Registered Users</p>
+          <div id="users-list">Loading...</div></div>
+        <div><p class="chart-label" style="margin-bottom:10px">Model Management</p>
+          <p style="font-size:13px;color:var(--muted);margin-bottom:12px">
+            Re-trains CNN + LSTM in background. Takes a few minutes.</p>
+          <button class="analyze-btn" onclick="triggerRetrain()" style="background:#ef4444">🔁 Retrain Both Models</button>
+          <div id="retrain-status" style="margin-top:12px;font-size:13px;color:var(--green)"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+</main>
+
+<div class="spinner-overlay hidden" id="spinner">
+  <div class="spinner"></div>
+  <p class="spinner-text" id="spinner-text">Processing...</p>
+</div>
+
+<script>
+const files={audio:null,server:null,cmp1:null,cmp2:null};
+let gaugeCtx,confCtx,cpuChart,tempChart,powerChart,forecastChart,deferredPrompt;
+const MAX=30;
+const smoothValues={cpu:null,temp:null,clock:null,cache:null,power:null};
+const SMOOTH_ALPHA=0.18;
+
+const socket=io();
+socket.on('connect',()=>{
+  document.getElementById('ws-dot').classList.add('dot-active');
+  document.getElementById('ws-status').textContent='Connected';
+});
+socket.on('disconnect',()=>{
+  document.getElementById('ws-dot').classList.remove('dot-active');
+  document.getElementById('ws-status').textContent='Disconnected';
+});
+socket.on('live_update',handleLive);
+socket.on('retrain_done',d=>{
+  document.getElementById('retrain-status').textContent=d.message;
+  showToast(d.message,d.status==='success'?'success':'error');
+});
+
+function mkChart(id,color){
+  // Disabled chart creation: remove graphs from dashboard.
+  return null;
+}
+
+function mkForecast(){
+  // Disabled forecast chart generation.
+  forecastChart = null;
+}
+
+function drawHealthGauge(val){
+  if(!gaugeCtx)gaugeCtx=document.getElementById('health-gauge').getContext('2d');
+  const c=gaugeCtx,color=val>=70?'#22c55e':val>=40?'#f97316':'#ef4444';
+  c.clearRect(0,0,160,100);
+  c.beginPath();c.arc(80,90,60,Math.PI,2*Math.PI);c.lineWidth=14;c.strokeStyle='#2e3347';c.stroke();
+  c.beginPath();c.arc(80,90,60,Math.PI,Math.PI+(val/100)*Math.PI);c.strokeStyle=color;c.stroke();
+  document.getElementById('health-val').textContent=val;
+  document.getElementById('health-val').style.color=color;
+  document.getElementById('global-health').textContent='Health: '+val;
+}
+
+function drawConfGauge(val,risk){
+  if(!confCtx)confCtx=document.getElementById('conf-gauge').getContext('2d');
+  const c=confCtx,color=risk==='HIGH RISK'?'#ef4444':risk==='MEDIUM RISK'?'#f97316':'#22c55e';
+  c.clearRect(0,0,120,70);
+  c.beginPath();c.arc(60,65,50,Math.PI,2*Math.PI);c.lineWidth=12;c.strokeStyle='#2e3347';c.stroke();
+  c.beginPath();c.arc(60,65,50,Math.PI,Math.PI+(val/100)*Math.PI);c.strokeStyle=color;c.stroke();
+  const displayed=Number.isFinite(val)?Number(val).toFixed(1):'0.0';
+  document.getElementById('conf-val').textContent=displayed+'%';
+  document.getElementById('conf-val').style.color=color;
+}
+
+function pushChart(ch,val){
+  if(!ch) return; // charts disabled
+  const t=new Date().toLocaleTimeString('en',{hour12:false});
+  if(ch.data.labels.length>=MAX){ch.data.labels.shift();ch.data.datasets[0].data.shift();}
+  ch.data.labels.push(t);ch.data.datasets[0].data.push(val);ch.update('none');
+}
+
+function updateShap(expl){
+  if(!expl||!expl.length)return;
+  const div=document.getElementById('shap-bars');div.innerHTML='';
+  expl.slice(0,5).forEach(e=>{
+    const c=e.severity==='HIGH'?'#ef4444':e.severity==='MEDIUM'?'#f97316':'#22c55e';
+    div.innerHTML+=`<div style="margin-bottom:8px">
+      <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px">
+        <span style="color:var(--text)">${e.feature}</span>
+        <span style="color:${c}">${e.value}${e.unit}</span></div>
+      <div style="height:5px;background:#2e3347;border-radius:3px">
+        <div style="height:100%;width:${Math.min(100,e.impact)}%;background:${c};border-radius:3px;transition:width .4s"></div>
+      </div></div>`;
+  });
+}
+
+function handleLive(d){
+  const m=d.metrics;
+  // apply exponential smoothing to avoid hard pattern spikes in live notebook metrics
+  ['cpu','temp','clock','cache','power'].forEach(k=>{
+    const key=k==='cpu'?'cpu_usage':k==='temp'?'cpu_temp':k==='clock'?'clock_speed':k==='cache'?'cache_miss_rate':'power_consumption';
+    const value=m[key] ?? 0;
+    smoothValues[k] = smoothValues[k]===null ? value : smoothValues[k] * (1 - SMOOTH_ALPHA) + value * SMOOTH_ALPHA;
+  });
+
+  setMetric('cpu',smoothValues.cpu,100);
+  setMetric('temp',smoothValues.temp,110);
+  setMetric('clock',smoothValues.clock,5);
+  setMetric('cache',smoothValues.cache,30);
+  setMetric('power',smoothValues.power,400);
+
+  pushChart(cpuChart,smoothValues.cpu);
+  pushChart(tempChart,smoothValues.temp);
+  pushChart(powerChart,smoothValues.power);
+
+  if(d.health_score)drawHealthGauge(d.health_score);
+  if(d.confidence)drawConfGauge(d.confidence,d.risk_level);
+  if(d.fault_type)document.getElementById('fault-display').textContent=d.fault_type;
+  if(d.explanation)updateShap(d.explanation);
+  if(d.forecast&&d.forecast.available){
+    if(forecastChart){
+      forecastChart.data.datasets[0].data=d.forecast.projected;forecastChart.update();
+    }
+    document.getElementById('forecast-info').textContent=d.forecast.message;
+  }
+  const gs=document.getElementById('global-status');
+  if(d.risk_level==='HIGH RISK'){gs.textContent='⚠ HIGH RISK';gs.className='status-badge badge-danger';}
+  else if(d.risk_level==='MEDIUM RISK'){gs.textContent='⚡ MEDIUM RISK';gs.className='status-badge badge-warning';}
+  else if(d.status&&d.status!=='BUFFERING'){gs.textContent='● OPERATIONAL';gs.className='status-badge badge-success';}
+  if(d.status === 'ANOMALY DETECTED'){renderResult(document.getElementById('live-result'),d);} else {document.getElementById('live-result').classList.add('hidden');}
+}
+
+function setMetric(id,val,max){
+  const normalized=Number(val)||0;
+  const displayVal=Number.isFinite(normalized)?normalized.toFixed(1):'0.0';
+  document.getElementById('m-'+id).textContent=displayVal;
+  const pct=Math.min(100,(normalized/max)*100),bar=document.getElementById('b-'+id);
+  bar.style.width=pct+'%';bar.className='metric-fill '+(pct>80?'fill-danger':pct>60?'fill-warning':'fill-safe');
+}
+
+function ev(e){e.preventDefault();}
+function drop(e,t){e.preventDefault();assign(e.dataTransfer.files[0],t);}
+function pick(inp,t){assign(inp.files[0],t);}
+function assign(f,t){
+  if(!f)return;
+  const ext=f.name.split('.').pop().toLowerCase();
+  if(t==='audio'&&ext!=='wav'){showToast('Please select a .wav file','error');return;}
+  if(t!=='audio'&&ext!=='csv'){showToast('Please select a .csv file','error');return;}
+  files[t]=f;
+  const ids={audio:'audio-fn',server:'server-fn',cmp1:'cmp1-fn',cmp2:'cmp2-fn'};
+  if(ids[t])document.getElementById(ids[t]).textContent=f.name;
+  if(t==='audio')document.getElementById('audio-btn').disabled=false;
+  if(t==='server')document.getElementById('server-btn').disabled=false;
+  if(files.cmp1&&files.cmp2)document.getElementById('cmp-btn').disabled=false;
+}
+
+async function analyzeAudio(){
+  if(!files.audio)return;showSpinner('Running CNN...');
+  const fd=new FormData();fd.append('file',files.audio);
+  try{
+    const d=await(await fetch('/predict_audio',{method:'POST',body:fd})).json();
+    if(d.error)throw new Error(d.error);
+    const box=document.getElementById('audio-result');renderResult(box,d);
+  }catch(e){showToast(e.message,'error');}finally{hideSpinner();}
+}
+
+async function analyzeServer(){
+  if(!files.server)return;showSpinner('Running LSTM...');
+  const fd=new FormData();fd.append('file',files.server);
+  try{
+    const d=await(await fetch('/predict_log',{method:'POST',body:fd})).json();
+    if(d.error)throw new Error(d.error);
+    renderResult(document.getElementById('server-result'),d);
+    if(d.explanation)updateShap(d.explanation);
+  }catch(e){showToast(e.message,'error');}finally{hideSpinner();}
+}
+
+async function compareLogs(){
+  if(!files.cmp1||!files.cmp2)return;showSpinner('Comparing...');
+  const fd=new FormData();fd.append('file1',files.cmp1);fd.append('file2',files.cmp2);
+  try{
+    const d=await(await fetch('/compare_logs',{method:'POST',body:fd})).json();
+    if(d.error)throw new Error(d.error);
+    const div=document.getElementById('compare-result');div.classList.remove('hidden');
+    div.innerHTML=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px">
+      ${[d.file1,d.file2].map((f,i)=>`<div class="result-box" style="display:block">
+        <div class="result-header ${rCls(f.risk_level)}">
+          <span class="result-icon">${rIcon(f.risk_level)}</span>
+          <div><div class="result-prediction">File ${i+1}: ${f.filename}</div>
+          <div class="result-meta">${f.prediction} | ${f.confidence}% | Health: ${f.health_score}</div></div>
+        </div>
+        <div style="padding:12px;font-size:12px"><b>Fault:</b> ${f.fault_type}<br>
+          ${Object.entries(f.avg_metrics).map(([k,v])=>`${k.replace(/_/g,' ')}: <b>${v}</b>`).join(' | ')}</div>
+      </div>`).join('')}</div>`;
+  }catch(e){showToast(e.message,'error');}finally{hideSpinner();}
+}
+
+async function loadHistory(){
+  try{
+    const d=await(await fetch('/api/history?limit=100')).json();
+    const tb=document.getElementById('history-body');
+    if(!d.predictions.length){tb.innerHTML='<tr><td colspan="9" class="empty-row">No records yet</td></tr>';return;}
+    tb.innerHTML=d.predictions.map(r=>`<tr>
+      <td>${r.created_at?r.created_at.substring(11,19):''}</td>
+      <td>${r.username}</td>
+      <td><span class="type-badge">${r.model_type}</span></td>
+      <td title="${r.filename}">${(r.filename||'—').substring(0,16)}</td>
+      <td style="color:${r.risk_level==='HIGH RISK'?'#ef4444':r.risk_level==='MEDIUM RISK'?'#f97316':'#22c55e'}">${r.prediction}</td>
+      <td>${r.confidence?r.confidence.toFixed(1)+'%':'—'}</td>
+      <td><span class="risk-pill rp-${(r.risk_level||'NORMAL').split(' ')[0].toLowerCase()}">${r.risk_level||'—'}</span></td>
+      <td>${r.fault_type||'—'}</td>
+      <td>${r.health_score?r.health_score.toFixed(0):'-'}</td>
+    </tr>`).join('');
+  }catch(e){showToast('Failed to load history','error');}
+}
+
+async function loadUsers(){
+  try{
+    const d=await(await fetch('/api/users')).json();
+    document.getElementById('users-list').innerHTML=d.users.map(u=>
+      `<div class="user-row"><span>${u.username}</span>
+       <span class="role-badge-${u.role}" style="font-size:11px;padding:2px 8px;border-radius:10px">${u.role}</span></div>`
+    ).join('');
+  }catch(e){document.getElementById('users-list').innerHTML='<p style="color:var(--muted);font-size:13px">Admin only</p>';}
+}
+
+async function triggerRetrain(){
+  if(!confirm('Retrain CNN + LSTM? Takes a few minutes.'))return;
+  showSpinner('Retraining started...');
+  const d=await(await fetch('/api/retrain',{method:'POST'})).json();
+  hideSpinner();showToast(d.message,'success');
+}
+
+function render3D(mel){
+  // Removed 3D Mel Spectrogram visualization
+}
+
+const ICONS={'HIGH RISK':'🔴','MEDIUM RISK':'🟡','LOW RISK':'🟢','BUFFERING':'⏳'};
+function rIcon(r){return ICONS[r]||'⬡';}
+function rCls(r){return r==='HIGH RISK'?'result-danger':r==='MEDIUM RISK'?'result-warning':'result-success';}
+
+function renderResult(box,d){
+  const risk=d.risk_level||'NORMAL';
+  const sugg=(d.suggestions||[]).map(s=>`<li class="suggestion-item"><span class="sugg-icon">→</span>${s}</li>`).join('');
+  const expl=d.explanation?d.explanation.slice(0,3).map(e=>{
+    const c=e.severity==='HIGH'?'#ef4444':e.severity==='MEDIUM'?'#f97316':'#22c55e';
+    return `<div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0">
+      <span>${e.feature}</span><span style="color:${c}">${e.value}${e.unit} — ${e.severity}</span></div>`;
+  }).join(''):'';
+  box.innerHTML=`<div class="result-header ${rCls(risk)}">
+    <span class="result-icon">${rIcon(risk)}</span>
+    <div><div class="result-prediction">${d.prediction||d.status}</div>
+    <div class="result-meta">Confidence: <b>${d.confidence}%</b> | Risk: <b>${risk}</b>
+      | Health: <b>${d.health_score||'—'}</b>${d.fault_type?' | Fault: <b>'+d.fault_type+'</b>':''}</div></div></div>
+    ${sugg?'<ul class="suggestions-list">'+sugg+'</ul>':''}
+    ${expl?'<div style="padding:8px 16px;border-top:1px solid var(--border)"><p style="font-size:11px;color:var(--muted);margin-bottom:4px">Top drivers:</p>'+expl+'</div>':''}`;
+  box.style.display='block';box.classList.remove('hidden');
+}
+
+function showTab(el,t){
+  document.querySelectorAll('.tab-content').forEach(x=>x.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(x=>x.classList.remove('active'));
+  document.getElementById('tab-'+t).classList.add('active');
+  el.classList.add('active');
+  if(t==='history')loadHistory();
+  if(t==='admin')loadUsers();
+}
+function showSpinner(m){document.getElementById('spinner-text').textContent=m;document.getElementById('spinner').classList.remove('hidden');}
+function hideSpinner(){document.getElementById('spinner').classList.add('hidden');}
+function showToast(m,t){
+  const el=document.createElement('div');el.className='toast toast-'+t;el.textContent=m;
+  document.body.appendChild(el);setTimeout(()=>el.remove(),3500);
+}
+function toggleTheme(){
+  const dark=document.body.classList.toggle('dark-mode');
+  document.body.classList.toggle('light-mode',!dark);
+  document.querySelector('.theme-btn').textContent=dark?'🌙':'☀';
+}
+
+window.addEventListener('beforeinstallprompt',e=>{
+  e.preventDefault();deferredPrompt=e;
+  document.getElementById('install-btn').classList.remove('hidden');
+});
+function installPWA(){
+  if(!deferredPrompt)return;
+  deferredPrompt.prompt();deferredPrompt.userChoice.then(()=>{deferredPrompt=null;});
+  document.getElementById('install-btn').classList.add('hidden');
+}
+
+document.addEventListener('DOMContentLoaded',()=>{
+  cpuChart=mkChart('chart-cpu','#3b82f6');
+  tempChart=mkChart('chart-temp','#f97316');
+  powerChart=mkChart('chart-power','#a78bfa');
+  mkForecast();
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('/static/sw.js').catch(()=>{});
+});
+</script>
+</body>
+</html>
