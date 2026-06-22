@@ -1,15 +1,28 @@
-import os, json, io, csv, random, threading
+import os, json, io, csv, random, threading, logging
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 import librosa
 import psutil
+import bcrypt
 from datetime import datetime
 from functools import wraps
 from collections import deque
 from flask import (Flask, render_template, request, jsonify,
                    session, redirect, url_for, Response, send_file)
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('logs/app.log'),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger(__name__)
+
 try:
     from flask_socketio import SocketIO, emit
 except ImportError:
@@ -30,25 +43,37 @@ from werkzeug.utils import secure_filename
 
 from database import (init_db, save_prediction, save_live_metric,
                        get_predictions, get_live_history,
-                       get_user, create_user, get_all_users)
+                       get_user, create_user, get_all_users,
+                       hash_password, verify_password)
 
 from features import (compute_health_score, compute_audio_health,
                        identify_server_fault, explain_anomaly,
                        forecaster, AUDIO_FAULT_TYPES)
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', 'change-in-production')
+
+# Require SECRET_KEY from environment for production security
+secret_key = os.environ.get('SECRET_KEY')
+if not secret_key:
+    raise ValueError("CRITICAL: SECRET_KEY environment variable not set. "
+                    "Set it before running: export SECRET_KEY='your-secure-key'")
+app.secret_key = secret_key
+
+# Restrict CORS to specific origins
+cors_origins = os.environ.get('CORS_ORIGINS', 'http://localhost:5000,http://localhost:3000').split(',')
 if SocketIO is not None:
-    socketio = SocketIO(app, cors_allowed_origins='*', async_mode='threading')
+    socketio = SocketIO(app, cors_allowed_origins=cors_origins, async_mode='threading')
 else:
     socketio = _DummySocketIO()
 
 UPLOAD_FOLDER = 'uploads'
 FEATURES = ['cpu_usage','cpu_temp','clock_speed','cache_miss_rate','power_consumption']
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+os.makedirs('logs', exist_ok=True)  # Ensure logs directory exists
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 device = torch.device('cpu')
 init_db()
+logger.info("Application initialized successfully")
 
 class AudioCNN(nn.Module):
     def __init__(self):
@@ -201,7 +226,7 @@ def get_live_metrics():
     if callable(sensors_fn):
         try:
             s = sensors_fn()
-            if s and hasattr(s, 'values'):
+            if isinstance(s, dict):
                 for v in s.values():
                     if v:
                         temp = v[0].current
@@ -227,19 +252,55 @@ def index():
 @app.route('/login',methods=['GET','POST'])
 def login():
     if request.method=='POST':
-        u,p=request.form.get('username','').strip(),request.form.get('password','').strip()
-        user=get_user(u)
-        if user and user['password']==p: session['user']=u; return redirect(url_for('index'))
-        return render_template('login.html',error='Invalid credentials.')
+        u = request.form.get('username','').strip()
+        p = request.form.get('password','').strip()
+        
+        # Input validation
+        if not u or not p:
+            logger.warning(f"Login attempt with missing credentials from {request.remote_addr}")
+            return render_template('login.html', error='Username and password required.')
+        if len(u) > 50 or len(p) > 128:
+            logger.warning(f"Login attempt with oversized input from {request.remote_addr}")
+            return render_template('login.html', error='Invalid credentials.')
+        
+        user = get_user(u)
+        # Use bcrypt to verify password
+        if user and verify_password(p, user['password']):
+            session['user'] = u
+            logger.info(f"Successful login for user: {u}")
+            return redirect(url_for('index'))
+        
+        logger.warning(f"Failed login attempt for user: {u} from {request.remote_addr}")
+        return render_template('login.html', error='Invalid credentials.')
     return render_template('login.html')
 
 @app.route('/signup',methods=['GET','POST'])
 def signup():
     if request.method=='POST':
-        u,p=request.form.get('username','').strip(),request.form.get('password','').strip()
-        if not u or not p: return render_template('signup.html',error='All fields required.')
-        if not create_user(u,p,'viewer'): return render_template('signup.html',error='Username exists.')
-        session['user']=u; return redirect(url_for('index'))
+        u = request.form.get('username','').strip()
+        p = request.form.get('password','').strip()
+        
+        # Input validation
+        if not u or not p:
+            logger.warning(f"Signup attempt with missing fields from {request.remote_addr}")
+            return render_template('signup.html', error='All fields required.')
+        if len(u) < 3 or len(u) > 50:
+            logger.warning(f"Signup attempt with invalid username length: {len(u)}")
+            return render_template('signup.html', error='Username must be 3-50 characters.')
+        if len(p) < 8 or len(p) > 128:
+            logger.warning(f"Signup attempt with weak password from {request.remote_addr}")
+            return render_template('signup.html', error='Password must be 8-128 characters.')
+        if not u.isalnum():
+            logger.warning(f"Signup attempt with non-alphanumeric username: {u}")
+            return render_template('signup.html', error='Username must be alphanumeric.')
+        
+        if not create_user(u, p, 'viewer'):
+            logger.warning(f"Signup failed - username already exists: {u}")
+            return render_template('signup.html', error='Username already exists.')
+        
+        session['user'] = u
+        logger.info(f"New user created and logged in: {u}")
+        return redirect(url_for('index'))
     return render_template('signup.html')
 
 @app.route('/logout')
@@ -268,7 +329,7 @@ def predict_audio():
         y,sr=librosa.load(fp,sr=22050,duration=3.0)
         y=np.pad(y,(0,max(0,66150-len(y))))[:66150]
         mel=librosa.power_to_db(librosa.feature.melspectrogram(y=y,sr=sr,n_mels=64),ref=np.max).tolist()
-        save_prediction(session['user'],'audio',filename,label,conf,risk,sugg,fault,health)
+        save_prediction(session['user'],'audio',filename,label,conf,risk,sugg,fault,int(health) if health else 0)
         return jsonify({'prediction':label,'confidence':conf,'risk_level':risk,'suggestions':sugg,
                         'fault_type':fault,'health_score':health,'mel_data':mel})
     except Exception as e: return jsonify({'error':str(e)}),500
@@ -294,7 +355,7 @@ def predict_log():
         fault=identify_server_fault(metrics); risk=get_risk_level(label,conf)
         sugg=get_suggestions(label,conf); health=compute_health_score(metrics,label,conf)
         expl=explain_anomaly(metrics,conf)
-        save_prediction(session['user'],'server',filename,label,conf,risk,sugg,fault,health)
+        save_prediction(session['user'],'server',filename,label,conf,risk,sugg,fault,int(health) if health else 0)
         return jsonify({'prediction':label,'confidence':conf,'risk_level':risk,'suggestions':sugg,
                         'fault_type':fault,'health_score':health,'explanation':expl,'metrics':metrics})
     except Exception as e: return jsonify({'error':str(e)}),500

@@ -1,5 +1,9 @@
-import sqlite3, os
+import sqlite3, os, logging
 from datetime import datetime
+import bcrypt
+
+# Configure logging
+logger = logging.getLogger(__name__)
 
 DB_PATH = 'monitorai.db'
 
@@ -7,6 +11,20 @@ def get_conn():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+def hash_password(password: str) -> str:
+    """Hash a password using bcrypt"""
+    if isinstance(password, str):
+        password = password.encode('utf-8')
+    return bcrypt.hashpw(password, bcrypt.gensalt()).decode('utf-8')
+
+def verify_password(password: str, hashed: str) -> bool:
+    """Verify a password against a bcrypt hash"""
+    if isinstance(password, str):
+        password = password.encode('utf-8')
+    if isinstance(hashed, str):
+        hashed = hashed.encode('utf-8')
+    return bcrypt.checkpw(password, hashed)
 
 def init_db():
     conn = get_conn()
@@ -47,20 +65,9 @@ def init_db():
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )''')
 
-    # Default admin user insert
-    try:
-        c.execute("INSERT OR IGNORE INTO users (username, password, role) VALUES (?,?,?)",
-                  ('admin','admin123','admin'))
-        c.execute("INSERT OR IGNORE INTO users (username, password, role) VALUES (?,?,?)",
-                  ('operator','op123','operator'))
-        c.execute("INSERT OR IGNORE INTO users (username, password, role) VALUES (?,?,?)",
-                  ('viewer','view123','viewer'))
-    except:
-        pass
-
     conn.commit()
     conn.close()
-    print("[DB] monitorai.db initialized")
+    logger.info("Database initialized successfully")
 
 def save_prediction(username, model_type, filename, prediction, confidence,
                     risk_level, suggestions, fault_type='', health_score=0):
@@ -111,12 +118,15 @@ def get_user(username):
 def create_user(username, password, role='viewer'):
     conn = get_conn()
     try:
+        hashed_password = hash_password(password)
         conn.execute('INSERT INTO users (username, password, role) VALUES (?,?,?)',
-                     (username, password, role))
+                     (username, hashed_password, role))
         conn.commit()
         conn.close()
+        logger.info(f"User created: {username} with role {role}")
         return True
-    except:
+    except Exception as e:
+        logger.error(f"Failed to create user {username}: {str(e)}")
         conn.close()
         return False
 
